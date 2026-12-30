@@ -28,7 +28,9 @@ input{width:100%;font-size:18px}a{color:var(--gold)}
 #info{flex:1;min-width:0}#info div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #hint{color:var(--green);font-weight:600}
 #panel{width:min(410px,46vw);background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
-body.tv #panel{display:none}
+body.tv #panel,body.screen #panel,body.screen #bar button:not(#fs),#fs{display:none}body.screen:not(.full) #fs{display:block}
+body.screen #i1{font-size:22px;font-weight:600}body.screen #i2{font-size:18px}
+#go{position:absolute;inset:0;margin:auto;width:min(620px,86%);height:190px;font-size:26px;font-weight:700;white-space:normal;background:var(--gold);color:#221800;border:0;z-index:5}
 .top{padding:12px 14px 0}.row{display:flex;gap:8px;align-items:center;margin-bottom:9px}.row>.g{flex:1;min-width:0}
 .tabs button{flex:1;padding:9px 4px}
 #list{flex:1;overflow-y:auto;padding:0 14px 20px;-webkit-overflow-scrolling:touch}
@@ -48,7 +50,7 @@ label.ck{display:flex;gap:10px;align-items:center;margin:14px 0}label.ck input{w
 <div id="left">
  <div id="stage"><div id="player"></div><div id="cover"></div></div>
  <div id="bar"><div id="info"><div id="i1"></div><div id="i2" class="s"></div><div id="hint" hidden></div></div>
-  <button id="pp">Pause</button><button id="rs">Restart</button><button id="nx">Next</button><button id="tv" class="main">TV view</button></div>
+  <button id="pp">Pause</button><button id="rs">Restart</button><button id="nx">Next</button><button id="tv" class="main">TV view</button><button id="tw" hidden>TV window</button><button id="fs">Full screen</button></div>
 </div>
 <aside id="panel" aria-label="Songs">
  <div class="top">
@@ -75,13 +77,16 @@ label.ck{display:flex;gap:10px;align-items:center;margin:14px 0}label.ck input{w
 const $=i=>document.getElementById(i);
 const store={get(k,d){try{const v=JSON.parse(localStorage.getItem('vko-'+k));return v??d}catch(e){return d}},set(k,v){try{localStorage.setItem('vko-'+k,JSON.stringify(v))}catch(e){}}};
 let key=store.get('key',''),fav=store.get('fav',[]),queue=store.get('queue',[]),score=store.get('score',true),cache=store.get('cache',{});
+const SCREEN=new URLSearchParams(location.search).has('tv');
 let now=null,state='idle',results=null,note='',tab=0,player=null,ready=false,started=false,run=0,uid=Date.now(),mt,wl=null;
+let tvw=null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 function btn(x,f,c){const b=el('button',c,x);b.type='button';b.onclick=f;return b}
 function msg(t,bad){const m=$('msg');m.textContent=t;m.className=bad?'bad':'';m.hidden=false;clearTimeout(mt);mt=setTimeout(()=>m.hidden=true,bad?6000:2000)}
 const plain=t=>new DOMParser().parseFromString(t,'text/html').documentElement.textContent;
-function cover(...p){const c=$('cover');c.hidden=!p.length;c.textContent='';for(const[k,t]of p)c.append(el('div',k,t))}
+function paint(p){const c=$('cover');c.hidden=!p.length;c.textContent='';for(const[k,t]of p)c.append(el('div',k,t))}
+let lastCover=[];function cover(...p){lastCover=p;if(tvw){send({c:'cover',p});return}paint(p)}
 function hint(t){$('hint').textContent=t||'';$('hint').hidden=!t;$('i2').hidden=!!t}
 
 /* ---------- YouTube search ---------- */
@@ -129,7 +134,31 @@ function bar(){const on=state=='playing';
  $('i1').textContent=now?(now.singer?now.singer+': ':'')+now.title:'Videoke Online';
  $('i2').textContent=queue.length?'Next: '+(queue[0].singer?queue[0].singer+' - ':'')+queue[0].title:'No song reserved next';
  $('pp').disabled=$('rs').disabled=!on;$('nx').disabled=state=='idle'&&!queue.length;$('nx').textContent=state=='idle'&&queue.length?'Start':'Next';
- $('tv').textContent=document.body.classList.contains('tv')?'Songs':'TV view'}
+ $('tv').textContent=document.body.classList.contains('tv')?'Songs':'TV view';$('tv').hidden=!!tvw;$('tw').textContent=tvw?'Show TV window':'TV window';
+ if(tvw){const b=JSON.stringify([$('i1').textContent,$('i2').textContent]);if(b!=lastBar){lastBar=b;send({c:'bar',b:JSON.parse(b)})}
+  paint([['a',{idle:'TV IS READY',loading:'NEXT SONG',playing:'NOW ON THE TV',score:'SCORE TIME'}[state]],['b',now?now.title:queue.length?'Click Start to sing':'Search and reserve a song'],...(now&&now.singer?[['c','Singer: '+now.singer]]:[])])}}
+
+/* ---------- separate TV window (laptop) ---------- */
+let local=null,lastBar='';
+const send=m=>{try{tvw.postMessage({vko:1,...m},location.origin)}catch(e){}};
+const remote={st:-1,title:'',t:0,loadVideoById(id){this.st=-1;this.title='';this.t=0;send({c:'load',id:typeof id=='string'?id:id.videoId,at:id.startSeconds||0})},
+ pauseVideo(){send({c:'pause'})},playVideo(){send({c:'play'})},stopVideo(){send({c:'stop'})},seekTo(t){send({c:'seek',t})},
+ getPlayerState(){return this.st},getVideoData(){return{title:this.title}},getCurrentTime(){return this.t}};
+function swap(to){const at=state=='playing'&&player&&player.getCurrentTime?player.getCurrentTime()||0:0;
+ if(to===remote&&local)try{local.stopVideo()}catch(e){}
+ player=to;ready=!!to;if(state=='playing'&&to){to.loadVideoById({videoId:now.id,startSeconds:Math.max(0,at-2)});
+  const r=run;setTimeout(()=>{if(r==run&&state=='playing'&&player===to&&![1,2,3].includes(to.getPlayerState()))hint('Click the video once to continue.')},4000)}}
+function attach(w){tvw=w;lastBar='';swap(remote);cover(...lastCover);msg('TV window connected');bar()}
+function detach(){tvw=null;swap(local);cover(...lastCover);hint();msg('TV window closed. Playing here now.');bar()}
+setInterval(()=>{if(tvw&&tvw.closed)detach()},700);
+addEventListener('message',e=>{const m=e.data;if(SCREEN||e.origin!=location.origin||!m||!m.vko)return;
+ if(m.c=='hello'){attach(e.source);return}
+ if(e.source!==tvw)return;
+ if(m.c=='state'){remote.st=m.s;remote.title=m.title;onState({data:m.s})}else if(m.c=='err')onError({data:m.n});else if(m.c=='blocked')hint('Click the video on the TV once to start the song.');else if(m.c=='time')remote.t=m.t});
+$('tw').hidden=SCREEN||!matchMedia('(any-hover:hover) and (any-pointer:fine)').matches;
+$('tw').onclick=()=>{if(tvw){tvw.focus();return}
+ const w=open(location.pathname+'?tv=1','videoke-tv','popup,width=960,height=600');
+ if(w)w.focus();else msg('The browser blocked the TV window. Allow pop-ups for this site, then try again.',1)};
 
 /* ---------- playing ---------- */
 function home(){cover(['a','VIDEOKE ONLINE'],['b',queue.length?'Tap Start to sing':'Search and reserve a song'],['c','Then tap TV view for a big screen'])}
@@ -140,7 +169,7 @@ async function next(){const r=++run;hint();
  if(started){try{player.pauseVideo()}catch(e){}cover(['a','NEXT SONG'],['b',now.title],['c',now.singer?'Singer: '+now.singer:'Get ready!']);await wait(3500);if(r!=run)return}
  /* the first song starts directly from the tap: iPad only allows sound right after a tap */
  cover();state='playing';player.loadVideoById(now.id);bar();awake();
- setTimeout(()=>{if(r==run&&![1,2,3].includes(player.getPlayerState()))hint('Tap the video once to start the song.')},4000)}
+ setTimeout(()=>{if(r==run&&state=='playing'&&![1,2,3].includes(player.getPlayerState()))hint('Tap the video once to start the song.')},4000)}
 async function ended(){const r=run;if(state!='playing')return;hint();
  if(score){state='score';bar();const n=80+Math.floor(Math.random()*21),w=n==100?'PERFECT!':n>=95?'SUPERSTAR!':n>=88?'Ang galing!':'Good job!';
   for(let i=0;i<14;i++){cover(['a','YOUR SCORE'],['n',50+Math.floor(Math.random()*51)]);await wait(110);if(r!=run)return}
@@ -152,8 +181,8 @@ function onState(e){if(state!='playing')return;const s=e.data;
 function onError(e){if(state!='playing')return;
  if(e.data==153){msg('YouTube only works when this page is opened from a website address, not as a saved file.',1);run++;state='idle';now=null;home();draw();return}
  msg([101,150].includes(e.data)?'The owner of this video blocks it on other websites. Try another version.':'This video cannot be played. Try another version.',1);next()}
-window.onYouTubeIframeAPIReady=()=>{player=new YT.Player('player',{width:'100%',height:'100%',playerVars:{playsinline:1,rel:0,fs:1,origin:location.origin},
- events:{onReady(){ready=true},onStateChange:onState,onError,onAutoplayBlocked(){hint('Tap the video once to start the song.')}}})};
+window.onYouTubeIframeAPIReady=()=>{if(SCREEN)return screenPlayer();local=new YT.Player('player',{width:'100%',height:'100%',playerVars:{playsinline:1,rel:0,fs:1,origin:location.origin},
+ events:{onReady(){if(!tvw){player=local;ready=true}},onStateChange:e=>{if(!tvw)onState(e)},onError:e=>{if(!tvw)onError(e)},onAutoplayBlocked(){if(!tvw)hint('Tap the video once to start the song.')}}})};
 async function awake(){try{if(!wl||wl.released)wl=await navigator.wakeLock.request('screen')}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&state!='idle')awake()});
 
@@ -165,6 +194,22 @@ $('tv').onclick=()=>{document.body.classList.toggle('tv');bar()};
 function fill(){$('key').value=key;$('sc').checked=score;$('site').textContent=location.origin+'/*'}
 $('gear').onclick=()=>{fill();$('dlg').showModal()};$('close').onclick=()=>$('dlg').close();
 $('save').onclick=()=>{key=$('key').value.trim();score=$('sc').checked;store.set('key',key);store.set('score',score);$('dlg').close();msg('Saved');if($('q').value.trim()&&key&&!results)search()};
-home();draw();
+/* ---------- this page as the TV window ---------- */
+function screenPlayer(){if(!opener)return;const up=m=>{try{opener.postMessage({vko:1,...m},location.origin)}catch(e){}};let p,ok=false,going=false;
+ const join=()=>{if(ok&&going)up({c:'hello'})};
+ const go=btn('Drag this window to the TV, then click here',()=>{go.remove();going=true;full();awake();join()});go.id='go';$('stage').append(go);
+ p=new YT.Player('player',{width:'100%',height:'100%',playerVars:{playsinline:1,rel:0,fs:0,origin:location.origin},events:{onReady(){ok=true;join()},
+  onStateChange:e=>up({c:'state',s:e.data,title:(p.getVideoData()||{}).title||''}),onError:e=>up({c:'err',n:e.data}),onAutoplayBlocked:()=>up({c:'blocked'})}});
+ addEventListener('message',e=>{const m=e.data;if(e.origin!=location.origin||e.source!==opener||!m||!m.vko)return;
+  if(m.c=='cover')paint(m.p);else if(m.c=='bar'){$('i1').textContent=m.b[0];$('i2').textContent=m.b[1]}
+  else if(m.c=='load')p.loadVideoById({videoId:m.id,startSeconds:m.at});else if(m.c=='pause')p.pauseVideo();else if(m.c=='play')p.playVideo();
+  else if(m.c=='stop')p.stopVideo();else if(m.c=='seek')p.seekTo(m.t,true)});
+ setInterval(()=>{if(going&&ok)up({c:'time',t:p.getCurrentTime()||0})},1000)}
+function full(){const d=document.documentElement;if(d.requestFullscreen)d.requestFullscreen().catch(()=>{})}
+$('fs').onclick=full;document.addEventListener('fullscreenchange',()=>document.body.classList.toggle('full',!!document.fullscreenElement));
+if(SCREEN){document.title='Videoke TV';document.body.classList.add('screen');
+ if(opener)paint([['a','VIDEOKE ONLINE']]);else paint([['a','TV WINDOW'],['b','Open this from the TV window button on the Videoke page.']]);
+ $('i1').textContent='Videoke Online'}
+else{home();draw()}
 </script><script src="https://www.youtube.com/iframe_api" async></script>
 </body></html>
